@@ -1,14 +1,26 @@
 # AGENTS.md
 
 High-signal guidance for AI agents in `ffmpeg-converter`. Prefer executable
-sources (CMake/Makefile/scripts) over docs when they conflict.
+sources (CMake/scripts) over docs when they conflict. The committed sibling
+`.github/copilot-instructions.md` holds the full Validation Strategy and
+architecture details — read it; keep the two in sync when either changes.
+This file is gitignored.
 
-## Two implementations — keep in sync
+## Implementations and status
 
-- **C/CMake** (`src/`) — primary engine for macOS (Cocoa GUI + CLI) and Linux (GTK4 GUI + CLI). **There is no Windows C implementation**: it never worked and was removed (`b369127`).
-- **Free Pascal** (`fpc/`) — Windows-only CLI/GUI/library. Linux and macOS Pascal builds were removed; do not re-add them.
-
-Both share the same CLI and conversion model. Cross-cutting concepts (Apple M4V pipeline, codec strings, audio modes) are implemented independently in each — change one, update the other.
+- **C/CMake** (`src/`) — primary engine: Linux (GTK4 GUI + CLI) and macOS
+  (Cocoa GUI + CLI). **No Windows C build exists** (never worked; removed in `b369127`).
+- **Free Pascal** (`fpc/`) — deprecated for new development; Windows is its
+  release target, Linux builds are a dev/debug baseline, macOS is discontinued.
+  Keep it in sync only when shared behavior/ABI changes.
+- **.NET 10** (`dotnet-experiment/`) — experimental, planned Windows replacement
+  for Pascal; not wired into any release pipeline. CLI + Avalonia GUI + xUnit tests.
+- **`converter_core/`** — new Pascal library (FFmpeg 9.0) with its own docs
+  (`converter_core/docs/`); tools resolve to `<lib dir>/tools` or
+  `CONVERTER_CORE_TOOLS_DIR`, never `PATH`/system tools; prepared via
+  `scripts/{macos,linux}_prepare.sh` into the git-ignored `converter_core/platform/`.
+  Tests: `converter_core/tests/run_reestr_tests.sh|.ps1`,
+  `run_platform_detection_tests.sh`.
 
 ## Build commands
 
@@ -17,95 +29,54 @@ C/CMake (out-of-source `build/`):
 ```bash
 cmake -B build
 cmake --build build --target linux_cli        # → build/bin/ffmpeg_converter
-cmake --build build --target linux_gui        # needs libgtk-4-dev; gated by ENABLE_LINUX_GUI
-cmake --build build --target macos_cli
-cmake --build build --target macos_gui_native && cmake --install build   # .app bundle
+cmake --build build --target linux_gui        # needs libgtk-4-dev; ENABLE_LINUX_GUI
+cmake -B build -DCMAKE_PREFIX_PATH=/opt/local && cmake --build build --target macos_cli
+cmake --build build --target macos_gui_native && cmake --install build
 ```
 
-Free Pascal (native Windows PowerShell build, default compiler flags
-`-Mobjfpc -Sh -O2`):
+Windows Pascal release (PowerShell, no MSYS2):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows_build_fpc.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows_build_fpc.ps1 -LibraryOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows_build_fpc.ps1 [-LibraryOnly|-GUIOnly]
 ```
 
-Windows FPC builds use `scripts/windows_build_fpc.ps1`/`.bat`. Linux and macOS use the C/CMake implementation.
+.NET (from `dotnet-experiment/`):
 
-HQ_converter is an external Linux/macOS project. Its prepared release must be
-placed in `third_party/hq_converter/` before configuring or building this
-project. The build copies the complete release to `bin/hq_converter/` and into
-application bundles. A built `ffmpeg-converter` is treated as a monolithic,
-unchanged application; HQ_converter is never modified or updated at runtime.
-Windows builds do not include or expose HQ_converter. See
-`docs/hq-converter-integration-policy.md`.
+```bash
+dotnet build FfmpegConverter.slnx
+dotnet test FfmpegConverter.Tests/FfmpegConverter.Tests.csproj --filter FullyQualifiedName~CommandBuilderTests
+```
 
-### Hard prerequisites that abort the build
+Hard prerequisites:
 
-- **macOS**: static `ffmpeg` + `ffprobe` in `src/platform/macos/bin/` — CMake `FATAL_ERROR` if missing. Pass `-DCMAKE_PREFIX_PATH=/opt/local` so MacPorts `jansson` is found (CI uses this).
-- **Linux**: missing bundled binaries only emit a CMake WARNING; runtime falls back to env vars / PATH.
-- `jansson` is vendored under `third_party/` (added via `add_subdirectory`); don't assume a system jansson except macOS/MacPorts.
+- **macOS**: static `ffmpeg` + `ffprobe` in `src/platform/macos/bin/` or CMake `FATAL_ERROR`; needs `-DCMAKE_PREFIX_PATH=/opt/local` (MacPorts jansson).
+- **Linux**: missing bundled binaries only warn; runtime falls back to env vars/PATH.
+- `jansson` is vendored under `third_party/` except on macOS/MacPorts.
+- HQ_converter (Linux/macOS only) must be prepared in `third_party/hq_converter/`
+  before configure; never modified at runtime; never shipped on Windows.
 
-## Verification / tests
+## Validation
 
-- C tests are registered with CTest and vary by platform. Build the relevant
-  targets before running `ctest --test-dir build --output-on-failure`; use `-R`
-  for focused tests. See `.github/copilot-instructions.md` for build/test commands.
-  Running `ffmpeg_converter --help` is a CLI smoke check, not a substitute for
-  behavioral tests.
-- The Windows release script runs `fpc/test/test_windows_bundle_resolution.pas`;
-  there is no broader tracked Pascal test suite.
-- The regression script (`fpc/test/run_all_regression_and_capture.sh`, referenced in docs) likewise only exists when `fpc/test/` is populated.
-
-## Validation Strategy
-
-Follow the repository-wide **Validation Strategy** in
-`.github/copilot-instructions.md`, including its applicable full-suite, runtime,
-commit, and evidence requirements. Core validation proves **WHAT** the application
-does; separate UI acceptance proves **HOW** validated behavior is presented.
-Appropriate Level 1 checks are required for implementation work; interactive UI
-testing is not a universal commit gate merely because a GUI consumes Core APIs.
-UI acceptance is representative, not a combinatorial media matrix. Reuse
-`dotnet-experiment/tests/ui/README-linux-ui-automation.md` and its existing driver,
-and require preflight PASS before acceptance. Connection failures are automation
-environment failures, not application failures. Keep shared guidance aligned with
-the committed Copilot instructions.
+- C tests: build first, then `ctest --test-dir build --output-on-failure`, `-R` for focused tests.
+- Windows Pascal: only `fpc/test/test_windows_bundle_resolution.pas` runs (via the release script); no broader Pascal suite.
+- Follow the Validation Strategy in `.github/copilot-instructions.md`: Level 1 (core/behavioral) is the default gate; UI acceptance is separate and representative, not a combinatorial matrix; reuse `dotnet-experiment/tests/ui/` automation and require preflight PASS before UI acceptance. Connection failure = environment failure, not app failure.
+- Use precise evidence statuses (PASS/FAIL/NOT TESTED/UI ACCEPTANCE PENDING…); don't claim UI PASS from ViewModel tests alone.
 
 ## C architecture notes
 
-- `src/converter/converter.h` is the public C ABI with **8 functions**: `converter_create`, `converter_destroy`, `converter_set_callbacks`, `converter_set_options`, `converter_process_files`, `converter_make_output_name`, `converter_stop`, `converter_error_string`. The Pascal export (`fpc/converter/converter_pas.lpr`) mirrors all 8 — keep in sync.
-- `Converter` is opaque: always `converter_create()`/`converter_destroy()`; never touch `struct Converter` fields outside `converter.c`.
-- All output surfaces via `ConverterCallbacks` (file begin/end, stage, progress encode/analysis, message, error, complete). CLI and GUI register separate callback structs.
-- `ConvertOptions.codec` / `.audio_norm` / `.audio_output_mode` are fixed `char[32]` — use `snprintf`/`strncpy`, never `strcpy`.
-- In `src/CMakeLists.txt`, `core`, `utils`, `progress`, `audio`, `video`, `ffmpeg_cmd` are **INTERFACE (header-only)** libs. Don't add `.c` files there; put implementation in `converter/`, `mux/`, `m4v/`, or `platform/`.
-- Platform code is split by OS dir `src/platform/{linux,macos,windows}/`. Guard with `CMAKE_SYSTEM_NAME` / `#if defined(_WIN32)` / `#if defined(__APPLE__)`. Never put Linux code in macos/windows subdirs.
-- **No Windows C code at all** — Windows is Pascal (`fpc/`), planned replacement .NET. The hardware-acceleration logic was developed and validated on Windows; Linux hw/Vulkan is compatibility-only; Phase 4 targets Windows first.
-
-## Pascal notes
-
-- Windows release builds use PowerShell with native FPC/Lazarus and do not require MSYS2.
-- The release consumes prepared FFmpeg files from `src/platform/windows/bin/` and
-  requires MKVToolNix and GPAC; the complete package is staged in `fpc/bin/`.
-- Compiled units → `fpc/build/.units/`, binaries → `fpc/bin/`. Never commit these.
-
-## Tool discovery (both implementations)
-
-For Windows Pascal releases, bundled tools beside the executable take priority;
-environment variables and `PATH` are development fallbacks. C/Linux and
-macOS tool discovery may retain optional system-tool behavior. macOS C also
-probes `/opt/local/bin/ffmpeg8`, `/opt/local/bin/ffmpeg`, and
-`/opt/homebrew/bin`.
-
-## Apple M4V pipeline
-
-Implemented separately in C (`src/m4v/`, `src/gui_macos_native/apple_m4v_creator.m`) and Pascal (`fpc/converter/apple_m4v_creator.pas`). Order: (1) stream-copy video to temp `.mp4`, (2) AAC via `libfdk_aac -b:a 320k` CBR — **fixed, not configurable** (`aac_quality` removed in v2.5), (3) AC3 (384/448/640), (4) `MP4Box` mux, (5) optional `ffmpeg -map_chapters 1 -c copy`.
-
-## CI / releases
-
-`.github/workflows/` contains only the tag-driven macOS workflow (tag `macos`, also `workflow_dispatch`): it builds `macos_cli` and creates a GitHub Release with an auto-generated changelog. There is no Windows workflow; Windows is built manually with `scripts/windows_build_fpc.ps1`.
+- `src/converter/converter.h` is the public C ABI, **8 functions**; mirror changes in `fpc/converter/converter_pas.lpr`.
+- `Converter` is opaque — only via `converter_create/destroy`; never touch `struct Converter` outside `converter.c`.
+- `ConvertOptions.codec` / `.audio_norm` / `.audio_output_mode` are `char[32]` — `snprintf`/`strncpy`, never `strcpy`.
+- In `src/CMakeLists.txt`, `core`, `utils`, `progress`, `audio`, `video`, `ffmpeg_cmd` are INTERFACE (header-only) — put `.c` files in `converter/`, `mux/`, `m4v/`, `platform/`.
+- OS-specific code only in `src/platform/{linux,macos,windows}/`; guard with `CMAKE_SYSTEM_NAME` / `__APPLE__` / `_WIN32`.
+- Codec strings are runtime-probed per platform (`*_vaapi`, `*_videotoolbox`, …) — never hardcode from memory; see `README.md` and `converter.h`.
+- `presets.json` is the shared runtime catalog; CMake generates a platform-gated copy from `presets.json.in`. Command-builder tables (`converter_linux.c`, `converter_cmd_builder.pas`, .NET's own loader) must stay in sync with it.
 
 ## Gotchas
 
-- Codec strings vary by platform (`*_vaapi` Linux, `*_videotoolbox` macOS, `prores_ks_vulkan` Windows) and are runtime-probed — check `README.md` Features and `converter.h` comments rather than assuming a fixed list.
-- `-o/--output` sets an output **directory**, not a filename; default is `$HOME/ffmpeg_converter` (created if missing).
-- `AGENTS.md` itself is gitignored; the committed sibling instruction file is `.github/copilot-instructions.md`.
+- **Hardware probes must be read-only by default.** A real VAAPI one-frame encode crashed GNOME/Mutter on some amdgpu systems; `vainfo -a` listing is the default, real encode is opt-in via `FFMPEG_CONVERTER_VAAPI_REAL_PROBE=1`. Apply the same pattern to any new hw probe. `FFMPEG_CONVERTER_PROBE_DEBUG=1` logs probe stderr; probe cache lives at `~/.cache/ffmpeg_converter/hw_probe_cache.bin`.
+- `-o/--output` sets an output **directory**, not a filename; default `$HOME/ffmpeg_converter`.
+- Apple M4V pipeline is duplicated (C `src/m4v/` + `apple_m4v_creator.m`, Pascal `fpc/converter/apple_m4v_creator.pas`) and must stay in sync: stream-copy video → fixed AAC 320k CBR via `libfdk_aac` → AC3 (384/448/640) → `MP4Box` mux → optional `-map_chapters 1 -c copy`.
+- Tool discovery: executable-adjacent dir → env vars (`FFMPEG_BIN`, `FFPROBE_BIN`, `MKVMERGE_BIN`, `MP4BOX_BIN`) → `PATH`. Windows Pascal releases require bundled tools (fail if missing); macOS C also probes `/opt/local/bin/ffmpeg8`, `/opt/local/bin/ffmpeg`, `/opt/homebrew/bin`.
+- CI is only the tag-driven macOS workflow (`.github/workflows/macos.yml`, tag `macos`); Windows builds are manual via `scripts/windows_build_fpc.ps1`.
+- `AGENTS.md` is gitignored; keep `.github/copilot-instructions.md` (committed) in sync with any guidance change here.
